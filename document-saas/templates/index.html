@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DocuMind AI · Intelligent Document SaaS</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tailwindcss/2.2.19/tailwind.min.css"></script>
+</head>
+<body class="bg-gray-900 text-gray-100 font-sans min-h-screen flex flex-col">
+
+    <header class="border-b border-gray-800 p-5 bg-gray-950 flex justify-between items-center">
+        <h1 class="text-xl font-bold text-indigo-400">DocuMind AI
+            <span class="text-xs bg-indigo-900 text-indigo-300 px-2 py-0.5 rounded-full ml-2">SaaS Demo</span>
+        </h1>
+        <div id="statusBadge" class="text-sm text-gray-400">No active document</div>
+    </header>
+
+    <main class="flex-1 flex flex-col md:flex-row max-w-7xl w-full mx-auto p-6 gap-6">
+
+        <section class="flex-1 bg-gray-950 p-6 rounded-xl border border-gray-800 flex flex-col justify-between max-h-[75vh] overflow-y-auto">
+            <div>
+                <h2 class="text-lg font-semibold mb-4 text-gray-200">1. Upload Document</h2>
+                <div class="border-2 border-dashed border-gray-700 hover:border-indigo-500 rounded-lg p-8 text-center cursor-pointer transition" id="dropzone">
+                    <input type="file" id="fileInput" accept=".pdf,.jpg,.jpeg,.png" class="hidden" />
+                    <p class="text-gray-400">Drag &amp; drop a PDF, JPG, or PNG here, or <span class="text-indigo-400 font-medium">browse</span></p>
+                    <p class="text-xs text-gray-600 mt-2">Invoices, resumes, ID cards, receipts, contracts — scanned or digital. Max 10MB.</p>
+                </div>
+                <div id="fileInfo" class="mt-4 hidden p-3 bg-gray-900 rounded border border-gray-800">
+                    <p id="filename" class="text-sm font-medium text-indigo-300"></p>
+                    <p id="processingStatus" class="text-xs text-yellow-400 mt-1"></p>
+                </div>
+                <div id="resultsCard" class="mt-4 hidden p-4 bg-gray-900 rounded-lg border border-gray-800">
+                    <div class="flex items-center justify-between mb-3">
+                        <span id="docTypeBadge" class="text-xs font-bold uppercase tracking-wide bg-indigo-900 text-indigo-300 px-2 py-1 rounded"></span>
+                        <span id="ocrBadge" class="text-xs text-gray-500"></span>
+                    </div>
+                    <pre id="fieldsOutput" class="text-xs text-gray-300 whitespace-pre-wrap break-words"></pre>
+                </div>
+            </div>
+            <div class="text-xs text-gray-500 mt-4 leading-relaxed">
+                💡 Pipeline: OCR fallback for scans/images → LLM classifies document type → schema-based
+                field extraction → chunks indexed into a vector store for chat.
+            </div>
+        </section>
+
+        <section class="flex-1 bg-gray-950 p-6 rounded-xl border border-gray-800 flex flex-col justify-between h-[75vh]">
+            <h2 class="text-lg font-semibold mb-4 text-gray-200">2. Document Query Studio</h2>
+
+            <div id="chatBox" class="flex-1 overflow-y-auto space-y-3 mb-4 p-3 bg-gray-900 rounded-lg border border-gray-800 text-sm">
+                <div class="text-gray-500 italic">Upload a document to activate the AI reasoning pipeline...</div>
+            </div>
+
+            <div class="flex gap-2">
+                <input type="text" id="queryInput" placeholder="Ask a question about your document..." disabled
+                       class="flex-1 bg-gray-900 border border-gray-700 rounded-lg px-4 py-2 text-sm focus:outline-none focus:border-indigo-500 disabled:opacity-50 text-gray-100" />
+                <button id="sendBtn" disabled onclick="sendQuery()"
+                        class="bg-indigo-600 hover:bg-indigo-500 text-white font-medium px-4 py-2 rounded-lg text-sm transition disabled:opacity-50">
+                    Ask AI
+                </button>
+            </div>
+        </section>
+    </main>
+
+    <script>
+        let currentDocId = null;
+        const dropzone = document.getElementById('dropzone');
+        const fileInput = document.getElementById('fileInput');
+        const queryInput = document.getElementById('queryInput');
+
+        dropzone.onclick = () => fileInput.click();
+        fileInput.onchange = (e) => handleUpload(e.target.files[0]);
+
+        dropzone.ondragover = (e) => { e.preventDefault(); dropzone.classList.add('border-indigo-500'); };
+        dropzone.ondragleave = () => dropzone.classList.remove('border-indigo-500');
+        dropzone.ondrop = (e) => {
+            e.preventDefault();
+            dropzone.classList.remove('border-indigo-500');
+            if (e.dataTransfer.files.length) handleUpload(e.dataTransfer.files[0]);
+        };
+
+        queryInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') sendQuery();
+        });
+
+        async function handleUpload(file) {
+            if (!file) return;
+            const validExt = /\.(pdf|jpg|jpeg|png)$/i.test(file.name);
+            if (!validExt) {
+                alert('Please upload a PDF, JPG, or PNG file.');
+                return;
+            }
+
+            const formData = new FormData();
+            formData.append('file', file);
+
+            document.getElementById('fileInfo').classList.remove('hidden');
+            document.getElementById('resultsCard').classList.add('hidden');
+            document.getElementById('filename').innerText = file.name;
+            document.getElementById('processingStatus').innerText = "Uploading file...";
+
+            try {
+                const response = await fetch('/upload', { method: 'POST', body: formData });
+                const data = await response.json();
+
+                if (response.ok) {
+                    currentDocId = data.doc_id;
+                    pollStatus();
+                } else {
+                    document.getElementById('processingStatus').innerText = data.detail || "Upload error";
+                }
+            } catch (err) {
+                document.getElementById('processingStatus').innerText = "Network error during upload.";
+            }
+        }
+
+        async function pollStatus() {
+            if (!currentDocId) return;
+
+            const timer = setInterval(async () => {
+                const res = await fetch(`/status/${currentDocId}`);
+                if (!res.ok) { clearInterval(timer); return; }
+                const data = await res.json();
+
+                document.getElementById('processingStatus').innerText = `Status: ${data.status}`;
+                document.getElementById('statusBadge').innerText = `Processing: ${data.status}`;
+
+                if (data.status === "ready" || data.status.startsWith("failed")) {
+                    clearInterval(timer);
+                    if (data.status === "ready") {
+                        document.getElementById('statusBadge').className = "text-sm text-green-400 font-bold";
+                        document.getElementById('statusBadge').innerText = "Document ready";
+                        queryInput.disabled = false;
+                        document.getElementById('sendBtn').disabled = false;
+                        document.getElementById('chatBox').innerHTML =
+                            `<div class='text-green-400 font-medium'>✨ Document indexed (${data.num_chunks} chunks). Ask anything!</div>`;
+
+                        document.getElementById('resultsCard').classList.remove('hidden');
+                        document.getElementById('docTypeBadge').innerText = (data.document_type || 'unknown').replace('_', ' ');
+                        document.getElementById('ocrBadge').innerText = data.used_ocr ? '🔍 OCR used (scanned/image)' : '📄 native text layer';
+                        document.getElementById('fieldsOutput').innerText = JSON.stringify(data.extracted_fields || {}, null, 2);
+                    } else {
+                        document.getElementById('statusBadge').className = "text-sm text-red-400 font-bold";
+                        document.getElementById('statusBadge').innerText = "Processing failed";
+                    }
+                }
+            }, 1500);
+        }
+
+        async function sendQuery() {
+            const chatBox = document.getElementById('chatBox');
+            const query = queryInput.value.trim();
+            if (!query || !currentDocId) return;
+
+            chatBox.innerHTML += `<div class='text-indigo-300 font-medium'>👤 You: <span class='text-gray-100 font-normal'>${escapeHtml(query)}</span></div>`;
+            queryInput.value = '';
+
+            const loaderId = "loader_" + Date.now();
+            chatBox.innerHTML += `<div id='${loaderId}' class='text-gray-400 italic'>🤖 Thinking...</div>`;
+            chatBox.scrollTop = chatBox.scrollHeight;
+
+            try {
+                const res = await fetch('/query', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ doc_id: currentDocId, question: query })
+                });
+                const data = await res.json();
+                document.getElementById(loaderId).remove();
+
+                if (res.ok) {
+                    const pages = data.source_pages && data.source_pages.length
+                        ? ` <span class='text-xs text-gray-500'>(pages: ${data.source_pages.join(', ')})</span>` : '';
+                    chatBox.innerHTML += `<div class='text-emerald-400 font-medium'>🤖 AI: <span class='text-gray-300 font-normal'>${escapeHtml(data.answer)}</span>${pages}</div>`;
+                } else {
+                    chatBox.innerHTML += `<div class='text-red-400'>❌ ${escapeHtml(data.detail || 'Error')}</div>`;
+                }
+            } catch (e) {
+                document.getElementById(loaderId).remove();
+                chatBox.innerHTML += `<div class='text-red-400'>❌ Connection error.</div>`;
+            }
+            chatBox.scrollTop = chatBox.scrollHeight;
+        }
+
+        function escapeHtml(str) {
+            const div = document.createElement('div');
+            div.innerText = str;
+            return div.innerHTML;
+        }
+    </script>
+</body>
+</html>
